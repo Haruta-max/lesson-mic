@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>授業マイク</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Zen+Old+Mincho:wght@600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f6f3ec; --card: #fffdf8; --ink: #1f2a24; --sub: #6b706a; --line: #e2ddd1;
+    --green: #2f5d4a; --red: #c2412d; --red-soft: #f8e4df; --amber: #a86b12;
+    --mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); }
+  body { font-family: 'Zen Kaku Gothic New', sans-serif; font-size: 16px; line-height: 1.7; -webkit-text-size-adjust: 100%; }
+  .wrap { max-width: 480px; margin: 0 auto; padding: 20px 16px calc(32px + env(safe-area-inset-bottom)); min-height: 100vh; display: flex; flex-direction: column; gap: 14px; }
+  header { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  h1 { font-family: 'Zen Old Mincho', serif; font-size: 20px; margin: 0; letter-spacing: .04em; }
+  .who { color: var(--sub); font-size: 14px; }
+  .big { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px 18px; text-align: center; }
+  .dot { width: 18px; height: 18px; border-radius: 50%; background: var(--line); display: inline-block; vertical-align: -2px; margin-right: 10px; }
+  .big.on .dot { background: var(--red); animation: pulse 1.6s infinite; }
+  .big.pause .dot { background: var(--amber); }
+  .big.end .dot { background: var(--green); }
+  @keyframes pulse { 50% { opacity: .3; } }
+  .state { font-size: 22px; font-weight: 700; }
+  .time { font-family: var(--mono); font-size: 34px; margin-top: 6px; }
+  .meter { height: 6px; background: var(--line); border-radius: 3px; margin-top: 14px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--green); transition: width .1s; }
+  .btn { width: 100%; border: 0; border-radius: 16px; padding: 18px; font: inherit; font-size: 18px; font-weight: 700; background: var(--red); color: #fff; cursor: pointer; }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); font-size: 15px; padding: 12px; font-weight: 500; }
+  .info { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; font-size: 14px; }
+  .info div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+  .info span { color: var(--sub); }
+  .info b { font-weight: 500; text-align: right; }
+  .err { color: var(--red); font-size: 14px; white-space: pre-wrap; }
+  .hint { color: var(--sub); font-size: 13px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>授業マイク</h1>
+    <div class="who" id="who">PC の「スマホとつなぐ」の QR コードから開いてください</div>
+  </header>
+
+  <div class="big" id="big">
+    <div class="state"><span class="dot"></span><span id="state">準備中</span></div>
+    <div class="time" id="time">0:00:00</div>
+    <div class="meter"><i id="lvl"></i></div>
+  </div>
+
+  <button class="btn" id="btnStart" hidden>マイクを使う</button>
+
+  <div class="info">
+    <div><span>送った録音</span><b id="sent">0 回</b></div>
+    <div><span>送信待ち</span><b id="queue">0</b></div>
+    <div><span>さいごの書き込み</span><b id="last">—</b></div>
+  </div>
+  <p class="err" id="err"></p>
+
+  <p class="hint">
+    ・このスマホは講師と生徒の間に、画面を上にして置いてください。<br>
+    ・この画面を開いたままにしてください（画面を消したり、ほかのアプリに切り替えたりすると録音が止まることがあります）。<br>
+    ・一時停止・終了は PC から操作します。録音は5分ごとに区切って送ります。
+  </p>
+  <button class="btn ghost" id="btnStop" hidden>このスマホの録音をやめる</button>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const SEG_MS = 5 * 60 * 1000;     // 5分ごとに区切って送る
+  const POLL_MS = 8000;              // PC の状態を見に行く間隔
+
+  // ---------- つなぎ先（QR の # 以降。サーバーには送られない） ----------
+  function readConn() {
+    try {
+      const h = location.hash.slice(1);
+      if (h) {
+        const c = JSON.parse(decodeURIComponent(escape(atob(h.replace(/-/g, '+').replace(/_/g, '/')))));
+        try { localStorage.setItem('jr.phone', JSON.stringify(c)); } catch {}
+        history.replaceState(null, '', location.pathname);   // アドレス欄からトークンを消す
+        return c;
+      }
+    } catch {}
+    try { return JSON.parse(localStorage.getItem('jr.phone') || 'null'); } catch { return null; }
+  }
+  const conn = readConn();
+
+  async function api(action, body = {}) {
+    const res = await fetch(conn.u, { method: 'POST', body: JSON.stringify({ token: conn.t, action, session: conn.s, ...body }) });
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error);
+    return j.data;
+  }
+
+  // ---------- 状態 ----------
+  let sess = null, stream = null, mr = null, segStart = 0, segTimer = null, wakeLock = null;
+  let recording = false, ending = false, finished = false;
+  let recMs = 0, recSince = 0, sentCount = 0;
+  const queue = [];   // {blob, mime, from, to, seq, tries}
+  let uploading = false;
+
+  const MIME = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/aac'].find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+
+  function render() {
+    const st = finished ? 'end' : recording ? 'on' : (sess && sess.state === 'paused') ? 'pause' : '';
+    $('big').className = 'big ' + st;
+    $('state').textContent = finished ? '終了しました' : recording ? '録音中' : !stream ? 'マイク待ち' :
+      sess && sess.state === 'paused' ? '一時停止中（PC）' : sess && sess.state === 'ended' ? '最後の録音を送っています' : 'PC の授業開始を待っています';
+    const ms = recMs + (recording ? Date.now() - recSince : 0), s = Math.floor(ms / 1000);
+    $('time').textContent = `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    $('sent').textContent = sentCount + ' 回';
+    $('queue').textContent = queue.length + (uploading ? '（送信中）' : '');
+    document.title = recording ? '● 録音中' : '授業マイク';
+  }
+
+  // ---------- 録音 ----------
+  async function getMic() {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+    });
+    // 音の大きさの表示（マイクが音を拾っているかの目安）
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const an = ctx.createAnalyser(); an.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      const loop = () => {
+        an.getByteTimeDomainData(buf);
+        let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v - 128));
+        $('lvl').style.width = Math.min(100, m * 1.6) + '%';
+        requestAnimationFrame(loop);
+      };
+      loop();
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') ctx.resume(); });
+    } catch {}
+  }
+
+  function startSegment() {
+    if (!stream || mr) return;
+    const opts = { audioBitsPerSecond: 32000 };
+    if (MIME) opts.mimeType = MIME;
+    const rec = mr = new MediaRecorder(stream, opts);
+    const chunks = [];
+    const from = Date.now();
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = () => {
+      const type = (rec.mimeType || MIME || 'audio/webm').split(';')[0];
+      const blob = new Blob(chunks, { type });
+      if (blob.size > 2000) queue.push({ blob, mime: type, from, to: Date.now(), seq: from, tries: 0 });
+      pump();
+      if (ending && !queue.length && !uploading) finish();
+      render();
+    };
+    rec.start(10000);   // 10秒ごとにデータを受け取る（止まったときに失うのを減らす）
+    segStart = from;
+    clearTimeout(segTimer);
+    segTimer = setTimeout(() => { if (mr === rec) { stopSegment(); if (recording) startSegment(); } }, SEG_MS);
+  }
+
+  function stopSegment() {
+    clearTimeout(segTimer);
+    const rec = mr; mr = null;
+    if (rec && rec.state !== 'inactive') rec.stop();
+  }
+
+  function setRecording(on) {
+    if (on === recording) return;
+    recording = on;
+    if (on) { recSince = Date.now(); startSegment(); requestWake(); }
+    else { recMs += Date.now() - recSince; stopSegment(); }
+    render();
+  }
+
+  // ---------- 送信（失敗したら間をあけて送りなおす） ----------
+  const toB64 = (blob) => new Promise((ok, ng) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1]);
+    r.onerror = () => ng(r.error);
+    r.readAsDataURL(blob);
+  });
+
+  async function pump() {
+    if (uploading || !queue.length) return;
+    uploading = true; render();
+    const it = queue[0];
+    try {
+      const data = await toB64(it.blob);
+      const r = await api('audio', { studentId: sess.studentId, tab: sess.tab, seq: it.seq, mime: it.mime, data, from: it.from, to: it.to });
+      queue.shift(); sentCount++;
+      const parts = [];
+      Object.entries(r.added || {}).forEach(([h, ls]) => parts.push(`${h} に${ls.length}行`));
+      Object.keys(r.homework || {}).forEach((c) => parts.push(`宿題 ${c}列`));
+      const d = new Date();
+      $('last').textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')} ` + (parts.length ? parts.join('・') : '書くことなし');
+      $('err').textContent = '';
+    } catch (e) {
+      it.tries++;
+      $('err').textContent = `送信に失敗しました（${it.tries}回目。自動で送りなおします）：${e.message}`;
+      uploading = false; render();
+      setTimeout(pump, Math.min(60000, 5000 * it.tries));
+      return;
+    }
+    uploading = false; render();
+    if (queue.length) pump();
+    else if (ending) finish();
+  }
+
+  async function finish() {
+    if (finished) return;
+    try { await api('sessionGet', { device: 'phone', recording: false, done: true }); } catch {}
+    finished = true; ending = false;
+    try { wakeLock && wakeLock.release(); } catch {}
+    try { stream && stream.getTracks().forEach((t) => t.stop()); } catch {}
+    render();
+  }
+
+  // ---------- PC の状態に合わせる ----------
+  async function poll() {
+    if (finished) return;
+    try {
+      sess = await api('sessionGet', { device: 'phone', recording, err: $('err').textContent });
+      $('who').textContent = `${sess.studentName || ''}　${sess.label || ''}`;
+      if (stream) {
+        if (sess.state === 'rec') setRecording(true);
+        else if (sess.state === 'paused') setRecording(false);
+        else if (sess.state === 'ended' && !ending) {
+          const hadSeg = !!mr;
+          ending = true; setRecording(false);
+          if (!hadSeg && !queue.length && !uploading) finish();   // 送るものがなければすぐ終わり（あれば送り終えたときに finish）
+        }
+      }
+    } catch (e) {
+      $('err').textContent = 'PC とつながりません：' + e.message;
+    }
+    render();
+  }
+
+  async function requestWake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && recording) requestWake(); });
+  window.addEventListener('beforeunload', (e) => { if (recording || queue.length) { e.preventDefault(); e.returnValue = ''; } });
+
+  $('btnStart').onclick = async () => {
+    $('btnStart').disabled = true;
+    try {
+      await getMic();
+      $('btnStart').hidden = true; $('btnStop').hidden = false;
+      await poll();
+    } catch (e) {
+      $('err').textContent = 'マイクが使えません：' + e.message + '\nブラウザの設定でマイクを「許可」にしてください。';
+      $('btnStart').disabled = false;
+    }
+    render();
+  };
+  $('btnStop').onclick = () => {
+    if (!confirm('このスマホの録音をやめますか？（録音した分は送ります）')) return;
+    const hadSeg = !!mr;
+    ending = true; setRecording(false);
+    if (!hadSeg && !queue.length && !uploading) finish();
+  };
+
+  if (!conn || !conn.u || !conn.t || !conn.s) { $('err').textContent = 'つなぎ先がわかりません。PC の「スマホとつなぐ」の QR コードから開き直してください。'; render(); return; }
+  if (!window.MediaRecorder || !navigator.mediaDevices) { $('err').textContent = 'このブラウザでは録音できません（Chrome か Safari の新しい版で開いてください）。'; return; }
+  $('btnStart').hidden = false;
+  render();
+  setInterval(render, 1000);
+  setInterval(poll, POLL_MS);
+  poll();
+})();
+</script>
+</body>
+</html>
